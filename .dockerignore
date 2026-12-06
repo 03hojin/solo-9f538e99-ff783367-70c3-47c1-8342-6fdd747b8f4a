@@ -8,6 +8,8 @@ __pycache__
 .pytest_cache
 data/checkpoint.json
 data/checkpoint.tmp
+data/inspection.json
+data/inspection.json.tmp
 data/*.lock
 docs
 *.md

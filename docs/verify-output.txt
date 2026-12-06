@@ -1,4 +1,4 @@
-Spawned test server at http://127.0.0.1:8011 (checkpoint /tmp/qc-verify-2eeiycr3/checkpoint.json)
+Spawned test server at http://127.0.0.1:8041 (checkpoint /tmp/qc-verify-ktaukfbj/checkpoint.json)
 
 ========================================================================
 0. 页面与静态资源 / 初始检查点

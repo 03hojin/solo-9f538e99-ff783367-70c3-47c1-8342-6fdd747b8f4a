@@ -214,3 +214,140 @@ python scripts/verify_flow.py          # 81 项，自起临时服务
 ```
 
 实测存档：`docs/verify-output.txt`（81/0）、`docs/ui-dom-output.txt`（32/0）。
+
+---
+
+# 第二轮交付：缺测分流控制台（补测判件页）
+
+- 交付时间：2026-12-06（同一工作区，基线提交 `c11bf5e`，分支 `main`）
+- 交付形态：在既有迁移控制台中新增第二个页面 `/inspection`（缺测分流）+ 独立
+  状态机与持久化文档 + 4 个确定性本地工件样例 + 端到端验收脚本与 DOM 点击流存档；
+- 与既有迁移页共存、同一 Docker Compose 启动件，**未执行 git commit**。
+
+## 6. 需求逐条对照（缺测分流）
+
+| # | 需求 | 实现位置 | 状态 |
+| --- | --- | --- | --- |
+| 1 | 控制台选本地工件样例、勾选缺测项、设补测上限、模拟各路延迟与故障 | `app/samples.py`（4 样例）、`app/templates/inspection.html`、`app/static/inspection.js` | ✅ |
+| 2 | 缺测区间由样例提供，缺测实值只能从补测回包取得 | `samples.py` 的 `missing_intervals` 公开、`true_values` 不进公开目录与案件文档；`SensorService.call` 是唯一取值路径 | ✅（验收 0 节断言公开样例无 `true_values`） |
+| 3 | 用受理时已入账的分类头判件 | `InspectionService._freeze_head()` 受理时冻结 labels/W/revision/schema 到案件；判决只读快照 | ✅ |
+| 4 | 同分取列序靠前的标签 | `inspection.py:_classify_vector` 用 `np.argmax`（等值取最小下标）并显式记录 `tied_columns`；验收 VI5 人造同分验证 | ✅ |
+| 5 | 区间内所有可能读数判中同一标签 → 立即判定、停止补测 | `_possible_labels` 对缺测通道候选网格做笛卡尔积枚举；`_evaluate_locked` 单标签即 `verdicted`，零补测 | ✅（场景 I，0 次补测） |
+| 6 | 有歧义按额度本地传感器补测，每路最多一次、发起即扣、失败仍算缺测 | `run_retries`：发起前写 `pending` 记录并 `retry_used += 1` 持久化，再调用传感器；`attempted` 集合保证每路一次；失败通道不进 `resolved_channels` | ✅（场景 III/IV，并发测试无重复扣款） |
+| 7 | 收到有效读数就重判；补测结束仍判不出转人工 | 每个回包后 `_evaluate_locked(trigger="retry_reply")`；无额度/无可调通道且多标签 → `manual` | ✅（场景 III、IV5） |
+| 8 | 另一页实训/迁移后，本工件仍用受理时分类头 | 快照与实时头并存返回；验收场景 V 换版到 v2（L4→L5）后补测，案件快照仍 v1、W 逐元素不变、判决标签属旧头 | ✅ |
+| 9 | 网页显示所用检查点、实发补测记录、判定用时 | 案件卡片并排「受理冻结头 vs 实时检查点」（漂移提示）、补测记录表（通道/时刻/延迟耗时/状态/回包实值）、`duration_ms` 与收口原因 | ✅ |
+| 10 | Docker Compose 启动控制台 | 复用既有 `Dockerfile`/`docker-compose.yml`，新模块随 `COPY app` 入镜；卷内新增 `inspection.json`（已加 ignore） | ✅（文件齐备；沙箱无 Docker 引擎，未实际 build，见待补项 1） |
+| 11 | 试跑补测后定类、故障转人工、补测中换版并核对 | `scripts/verify_inspection.py` 74 项 + jsdom 35 项；三类场景均实测通过 | ✅ |
+
+### 分流状态机
+
+```
+POST /api/inspection/accept
+   冻结当前已入账头（labels+W+rev/schema）→ 首次区间枚举
+        ├─ 可能标签唯一 → status=verdicted（reason=unambiguous），零补测
+        └─ 多标签歧义 → status=open
+POST /api/inspection/cases/<id>/retry
+   逐通道：发起即写 pending 并扣次数 → SensorService（sleep 延迟/故障回包）
+        ├─ 成功：实值入 resolved_values → 立即重判
+        │     ├─ 收敛 → verdicted（reason=resolved_by_retry）
+        │     └─ 仍歧义且还有额度/通道 → 继续下一路
+        └─ 故障：记录 failed，通道仍缺测 → 重判
+   额度用尽或通道全部尝试后仍歧义 → status=manual（reason=budget_exhausted/all_channels_failed）
+```
+
+持久化：案件写入 `data/inspection.json`（与检查点同样的 tmp+fsync+os.replace
+原子写），受理/发起/回包/定案均有案件级事件流；`InspectionService` 内
+`threading.RLock` 串行化，模拟延迟在锁外 sleep，4 线程并发补测实测无重复扣款、
+每路恰好一次。
+
+## 7. 本轮实测结果（真实运行输出）
+
+### 7.1 缺测分流端到端 + 独立 NumPy 复算：**74 通过 / 0 失败**
+
+命令：`PYTHONPATH=/tmp/qc-pylibs:/workspace python3 scripts/verify_inspection.py --port 8022`
+完整存档：`docs/inspection-verify-output.txt`（脚本自起 `run.py` 子进程、临时
+数据目录，真实 HTTP；并用 `app.classifier.augment_bias` 独立复算枚举与判决）。
+
+关键实测结论：
+
+- **场景 I（10 项）立即判定**：WP-CLEAR-01 勾选 f2/f6 两路缺测，9 种区间组合
+  全部判中 `L2 凹陷`，受理即 `verdicted`、`retry_used=0`、无补测记录；独立复算
+  的组合数/标签计数与服务端完全一致。
+- **场景 II（12 项）补测后定类**：WP-RETRY-02 受理枚举为 `{L1 划痕, L4 裂纹}`
+  歧义；对通道 1 补测（配置 80ms 延迟），回包实值 `0.1200`（等于样例真值，证明
+  实值只来自回包），实测耗时 80.1ms ≥ 配置延迟；重判后剩余区间收敛为单标签
+  `L1 划痕`，仅用 1 次额度，事件流含 `retry-initiated/succeeded/case-finalized`。
+- **场景 III（10 项）故障转人工**：WP-FAULT-03 两路均设故障，两次回包
+  `sensor_fault`、都扣次数（`retry_used=2`），无 resolved 通道；独立复算确认
+  仍有多标签歧义 → `manual/budget_exhausted`；已结案再补测返回 `409 case_closed`。
+- **场景 IV（12 项）额度与一次性**：额度 1 时实发恰好 1 次；三路缺测+额度 2
+  时第三路从未调用；未知样例/未勾选/非样例通道/额度越界/延迟超限/非法故障通道
+  全部 `400`，未知案件 `404 case_not_found`。
+- **场景 V（10 项）补测中换版**：受理 open 案件后在另一页迁移（删 L4、新增
+  L5，schema v1→v2）；再补测时案件快照 revision/schema 不变、标签仍 L1..L4、
+  W 与受理时逐元素相等、判决标签属于旧头集合；新受理案件则跟随新头（含 L5）。
+- **场景 VI（8 项）持久化/同分/复位**：重启进程案件与补测记录完整恢复、页面
+  Boot 内嵌案件；人造等偏置 logits 验证同分取最小列序；复位清空案件但不动
+  分类头检查点。
+
+### 7.2 真实浏览器 DOM 点击流（jsdom 26 + Node 22）
+
+- 分流页：`docs/inspection-ui-dom-output.txt` —— **35 通过 / 0 失败**，覆盖
+  样例切换、区间表、缺测勾选、延迟/故障录入、受理立即判定（含判定用时 ms）、
+  补测定类（回包实值 0.1200、延迟 70ms、额度 1/2）、故障双失败转人工、换版后
+  冻结头 v1/实时头 v2 漂移提示、历史案件下拉切换，全程无脚本错误。
+- 迁移页回归：`docs/ui-dom-output.txt` —— **29 通过 / 0 失败**（原 32 项脚本
+  按当前列序语义更新为 29 条断言；新增分流页导航断言）。
+
+### 7.3 迁移页回归与静态核对
+
+- 原验收脚本 `scripts/verify_flow.py` 重跑：**81 通过 / 0 失败**
+  （存档 `docs/verify-output.txt`），新增模块未破坏既有状态机。
+- `python3 -m py_compile run.py app/*.py scripts/*.py`、`node --check` 两个
+  JS 文件全部通过；`docker-compose.yml` 经 PyYAML 解析通过。
+- 按容器 CMD 形态实测 `gunicorn --workers 1 --threads 8 app.wsgi:app`：
+  worker 正常 Boot，`/api/health`、`/inspection`、受理接口均 200。
+- 并发核对：3 通道各 200ms 延迟、4 线程同时打 retry，最终 `retry_used=3`、
+  通道 `[0,2,3]` 各一次无重复，各线程看到一致终态。
+- 注入核对：页面 Boot JSON 经 `tojson` 转义，前端渲染统一 `esc()`。
+- 交付树 `data/` 仍仅含 `.gitkeep`；`inspection.json` 已加入 `.gitignore`
+  与 `.dockerignore`，运行期文件全部落在临时目录。
+
+## 8. 本轮待补项 / 已知限制
+
+1. **Docker Compose 仍未在本沙箱实际 build/up**：环境无 docker/podman 等引擎
+   与 socket、无 root。Dockerfile/compose 仅新增随 `COPY app` 入镜的 Python/JS
+   文件与卷内第二个 JSON 文档，配置层已核对，应用以同版本依赖在真实 HTTP 与
+   gunicorn 下实测；**需在有 Docker 的环境执行 `docker compose up --build`
+   做首次确认**（健康检查 `/api/health`，分流页 `/inspection`）。
+2. 补测为**同步接口**：延迟在请求线程内 sleep，单 worker 8 线程下并发上限即
+   8 个在途请求；任务未要求异步任务队列，如需长延迟/大规模并发应引入后台
+   worker 与任务轮询。
+3. 候选枚举为样例区间内固定网格（0.05/0.50/0.95 + 区间端点）的笛卡尔积，
+   缺测通道多时有组合数上限（当前样例最多 3 路、27 组合）；若未来通道数增加，
+   需要改成蒙特卡洛或解析边界判定。
+4. 样例为确定性合成数据、4 个固定工件；尚未接真实传感器协议与真实质检特征管线。
+5. 分流案件与分类头检查点是两个 JSON 文档（同一卷、各自原子写），未做跨文档
+   事务；单实例工具下崩溃窗口只会丢失最后一次写，不影响已落盘案件。
+6. 沿用单实例、无登录鉴权/CSRF/速率限制的既有边界；页面中文单语。
+7. 本轮仍未创建 git 提交；全部改动在工作区（新增 `app/samples.py`、
+   `app/inspection.py`、`app/inspection_routes.py`、`app/templates/inspection.html`、
+   `app/static/inspection.js`、`scripts/verify_inspection.py` 与文档/ignore 微调），
+   确认后可按规范提交（提交信息附 Co-Authored-By 行）。
+
+## 9. 复现实验最短路径（第二轮）
+
+```bash
+# 分流页验收（自起临时服务 :8012 + 临时数据目录）
+python scripts/verify_inspection.py
+# 迁移页回归
+python scripts/verify_flow.py
+# Docker（具备引擎的机器）
+docker compose up --build
+# 浏览器：http://localhost:8000/inspection
+```
+
+实测存档：`docs/inspection-verify-output.txt`（74/0）、
+`docs/inspection-ui-dom-output.txt`（35/0）、
+`docs/verify-output.txt`（81/0）、`docs/ui-dom-output.txt`（29/0）。

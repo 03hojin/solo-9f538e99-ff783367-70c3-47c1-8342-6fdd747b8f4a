@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>缺测分流控制台 · 补测判件</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+<body class="insp-page">
+  <script id="boot-state" type="application/json">{{ boot|tojson }}</script>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark">QC</div>
+        <div>
+          <h1>缺测分流控制台</h1>
+          <p class="subtitle">受理冻结分类头 · 区间枚举判件 · 本地传感器补测（每路最多一次，发起即扣次数）</p>
+        </div>
+      </div>
+      <div class="header-meta">
+        <nav class="page-nav" aria-label="控制台页面切换">
+          <a class="nav-link" href="/">分类头迁移页</a>
+          <a class="nav-link active" href="/inspection" aria-current="page">缺测分流页</a>
+        </nav>
+        <div class="header-actions">
+          <button type="button" class="btn btn-danger-ghost" id="inspResetBtn">清空案件记录</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="page">
+    <div id="globalBanner"></div>
+
+    <div class="grid">
+      <!-- 左列：受理配置 -->
+      <div class="col col-left">
+        <section class="card" id="acceptCard">
+          <div class="card-head">
+            <div>
+              <h2>① 受理工件并配置缺测补测</h2>
+              <p class="card-hint">选择本地工件样例，勾选缺测通道（缺测区间由样例提供），设置补测次数上限，并可模拟各路传感器延迟与故障。缺测实值只能从补测回包取得。</p>
+            </div>
+          </div>
+
+          <div class="field-block">
+            <span class="field-label">本地工件样例</span>
+            <div id="sampleList" class="sample-list"></div>
+          </div>
+
+          <div class="field-block">
+            <span class="field-label">样例读数与缺测区间（6 路特征）</span>
+            <div class="table-wrap">
+              <table class="insp-table" id="intervalTable">
+                <thead></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="field-block">
+            <span class="field-label">② 勾选缺测项</span>
+            <div id="missingPicker" class="checkbox-grid"></div>
+          </div>
+
+          <div class="field-block">
+            <span class="field-label">③ 补测次数上限（发起即扣次数，每路最多一次）</span>
+            <div class="retry-controls">
+              <input type="number" id="retryBudgetInput" min="1" max="6" step="1" value="2">
+              <span class="token-hint" id="budgetHint"></span>
+            </div>
+          </div>
+
+          <div class="field-block">
+            <span class="field-label">④ 传感器模拟（延迟毫秒 / 故障开关，仅对缺测通道生效）</span>
+            <div class="table-wrap">
+              <table class="insp-table" id="sensorTable">
+                <thead>
+                  <tr><th>通道</th><th>特征</th><th>延迟 (ms)</th><th>模拟故障</th></tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="train-actions">
+            <button type="button" class="btn btn-primary btn-lg" id="acceptBtn">▶ 受理并立即判件（区间一致则直接分流）</button>
+          </div>
+          <div class="form-error" id="acceptFormError" hidden></div>
+          <p class="rule-note">判件始终使用<b>受理时已入账的分类头快照</b>；判件规则为软最大 logits 取 argmax，同分取列序靠前的标签。受理后在另一页实训或迁移，本案件仍用该快照。</p>
+        </section>
+      </div>
+
+      <!-- 右列：案件详情与记录 -->
+      <div class="col col-right">
+        <section class="card" id="caseCard">
+          <div class="card-head">
+            <div>
+              <h2>⑤ 当前案件与判定过程</h2>
+              <p class="card-hint">显示所用检查点（受理快照 vs 实时检查点）、实发补测记录、区间枚举结果与判定用时。</p>
+            </div>
+            <select id="caseSelect" class="case-select" aria-label="选择历史案件"></select>
+          </div>
+          <div id="caseDetail" class="case-detail"></div>
+        </section>
+
+        <section class="card" id="caseListCard">
+          <div class="card-head">
+            <div>
+              <h2>⑥ 案件流水</h2>
+              <p class="card-hint">全部受理案件及其状态：待补测 / 已判定 / 转人工。</p>
+            </div>
+          </div>
+          <ul class="case-list" id="caseList"></ul>
+        </section>
+      </div>
+    </div>
+
+    <footer class="footer">
+      <div class="flow-legend">
+        <span class="legend-item"><b>区间枚举</b>：缺测通道按样例区间取候选值，所有组合判中同一标签 → 立即判定</span>
+        <span class="legend-arrow">→</span>
+        <span class="legend-item"><b>补测</b>：有歧义才发起，每路最多一次、发起即扣、失败仍算缺测</span>
+        <span class="legend-arrow">→</span>
+        <span class="legend-item"><b>收口</b>：有效读数即重判；额度用尽仍歧义 → 转人工</span>
+      </div>
+      <p class="footer-note">启动：<code>docker compose up --build</code> 后访问 <a href="/inspection">http://localhost:8000/inspection</a></p>
+    </footer>
+  </main>
+
+  <div class="toast-stack" id="toastStack"></div>
+  <script src="{{ url_for('static', filename='inspection.js') }}"></script>
+</body>
+</html>
